@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -8,46 +8,169 @@ import {
   KeyboardAvoidingView,
   StyleSheet,
   ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useLocalSearchParams } from 'expo-router';
+import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
 import Markdown from 'react-native-markdown-display';
+import * as Speech from 'expo-speech';
+import { File } from 'expo-file-system';
 
-const API_URL = 'http://192.168.1.105:8000'; // <-- put YOUR IPv4 address here
+import { glossaryText } from '../data/lessons';
 
-type Msg = { role: 'user' | 'assistant'; content: string };
+const API_URL = 'http://192.168.1.105:8000'; // <-- your PC's IPv4 address (check with ipconfig)
+
+type Msg = { role: 'user' | 'assistant'; content: string; error?: boolean; voice?: boolean };
 type Lang = 'en' | 'tl';
+type Mode = 'chat' | 'roleplay';
+type Focus = { fr: string; en: string; tl: string };
+
+// The employer's French line is the first **bold** text in a role-play reply.
+function employerLine(text: string): string | null {
+  const m = text.match(/\*\*([\s\S]+?)\*\*/);
+  return m ? m[1].trim() : null;
+}
+
+function speakFrench(text: string) {
+  Speech.stop();
+  Speech.speak(text, { language: 'fr-FR', rate: 0.85 });
+}
 
 export default function ChatScreen() {
+  const params = useLocalSearchParams<{
+    fr?: string;
+    en?: string;
+    tl?: string;
+    lang?: string;
+    nonce?: string;
+  }>();
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+
   const [lang, setLang] = useState<Lang>('en');
+  const [mode, setMode] = useState<Mode>('chat');
+  const [focus, setFocus] = useState<Focus | null>(null);
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
 
-  const send = async () => {
-    const text = input.trim();
-    if (!text || loading) return;
-
-    const next: Msg[] = [...messages, { role: 'user', content: text }];
-    setMessages(next);
-    setInput('');
+  // Ask the backend for the teacher's next message.
+  const callTeacher = async (
+    history: Msg[],
+    ctx: { lang: Lang; mode: Mode; focus: Focus | null; fromVoice?: boolean },
+  ) => {
     setLoading(true);
-
     try {
       const res = await fetch(`${API_URL}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: next, explain_lang: lang }),
+        body: JSON.stringify({
+          messages: history
+            .filter((m) => !m.error)
+            .map((m) => ({ role: m.role, content: m.content })),
+          explain_lang: ctx.lang,
+          mode: ctx.mode,
+          focus: ctx.focus,
+          glossary: glossaryText(),
+          from_voice: !!ctx.fromVoice,
+        }),
       });
       if (!res.ok) throw new Error(String(res.status));
       const data = await res.json();
-      setMessages([...next, { role: 'assistant', content: data.reply }]);
+      setMessages([...history, { role: 'assistant', content: data.reply }]);
+      if (ctx.mode === 'roleplay') {
+        const line = employerLine(data.reply);
+        if (line) speakFrench(line);
+      }
     } catch {
       setMessages([
-        ...next,
-        { role: 'assistant', content: '⚠️ Cannot reach the teacher. Is the server running?' },
+        ...history,
+        { role: 'assistant', content: '⚠️ Cannot reach the teacher. Is the server running?', error: true },
       ]);
     } finally {
       setLoading(false);
+    }
+  };
+
+  // "Practice with the teacher" on a lesson phrase opens this screen with parameters.
+  useEffect(() => {
+    if (!params.nonce || !params.fr) return;
+    const l: Lang = params.lang === 'tl' ? 'tl' : 'en';
+    const f: Focus = { fr: params.fr, en: params.en ?? '', tl: params.tl ?? '' };
+    setLang(l);
+    setMode('roleplay');
+    setFocus(f);
+    setMessages([]);
+    setInput('');
+    callTeacher([], { lang: l, mode: 'roleplay', focus: f });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.nonce]);
+
+  const send = async (textOverride?: string, fromVoice = false) => {
+    const text = (textOverride ?? input).trim();
+    if (!text || loading) return;
+    const next: Msg[] = [...messages, { role: 'user', content: text, voice: fromVoice }];
+    setMessages(next);
+    setInput('');
+    await callTeacher(next, { lang, mode, focus, fromVoice });
+  };
+
+  const endRoleplay = () => {
+    setMode('chat');
+    setFocus(null);
+    setMessages([]);
+  };
+
+  const startRecording = async () => {
+    Speech.stop(); // stop the teacher's voice before recording
+    try {
+      const perm = await AudioModule.requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Microphone', 'Please allow microphone access to speak with the teacher.');
+        return;
+      }
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      setRecording(true);
+    } catch (e) {
+      Alert.alert('Recording problem', String(e));
+    }
+  };
+
+  const stopRecording = async () => {
+    setRecording(false);
+    try {
+      await recorder.stop();
+      await setAudioModeAsync({ allowsRecording: false });
+      const uri = recorder.uri;
+      if (!uri) return;
+
+      setTranscribing(true);
+      const audioBase64 = await new File(uri).base64();
+      const res = await fetch(`${API_URL}/transcribe-base64`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audio_base64: audioBase64,
+          language: mode === 'roleplay' ? 'fr' : null, // French practice: expect French
+          extension: '.' + (uri.split('.').pop() ?? 'm4a'),
+        }),
+      });
+      if (!res.ok) throw new Error(`Server error ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      const data = await res.json();
+      setTranscribing(false);
+
+      if (data.text && data.text.trim()) {
+        await send(data.text, true);
+      } else {
+        Alert.alert('Nothing heard', 'I could not hear anything. Try again, a bit closer to the microphone.');
+      }
+    } catch (e) {
+      setTranscribing(false);
+      Alert.alert('Voice problem', String(e));
     }
   };
 
@@ -70,38 +193,69 @@ export default function ChatScreen() {
         </TouchableOpacity>
       </View>
 
+      {mode === 'roleplay' && focus && (
+        <View style={styles.banner}>
+          <Text style={styles.bannerText} numberOfLines={2}>
+            🎭 Role-play: {focus.fr}
+          </Text>
+          <TouchableOpacity onPress={endRoleplay}>
+            <Text style={styles.bannerEnd}>End</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       <FlatList
         style={styles.list}
         data={messages}
         keyExtractor={(_, i) => String(i)}
         ListEmptyComponent={
           <Text style={styles.hint}>
-            Try: "Teach me how to introduce myself as a babysitter" or "Paano magsabi ng hello sa amo ko?"
+            Ask anything, in English or Tagalog. Or open the Lessons tab and tap "Practice with the teacher".
+            Tap the 🎤 to speak.
           </Text>
         }
         renderItem={({ item }) => (
           <View style={[styles.bubble, item.role === 'user' ? styles.userBubble : styles.botBubble]}>
             {item.role === 'user' ? (
-              <Text style={styles.userText}>{item.content}</Text>
+              <Text style={styles.userText}>
+                {item.voice ? '🎤 ' : ''}
+                {item.content}
+              </Text>
             ) : (
-              <Markdown style={markdownStyles}>{item.content}</Markdown>
+              <View>
+                <Markdown style={markdownStyles}>{item.content}</Markdown>
+                {mode === 'roleplay' && employerLine(item.content) ? (
+                  <TouchableOpacity onPress={() => speakFrench(employerLine(item.content) as string)}>
+                    <Text style={styles.replay}>🔊 Listen again</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
             )}
           </View>
         )}
       />
 
       {loading && <ActivityIndicator style={{ margin: 8 }} />}
+      {transcribing && <Text style={styles.status}>Listening to what you said…</Text>}
+      {recording && <Text style={styles.status}>🔴 Recording… tap ⏹ when you finish</Text>}
 
       <KeyboardAvoidingView behavior="padding">
         <View style={styles.inputRow}>
+          <TouchableOpacity
+            style={[styles.micBtn, recording && styles.micBtnActive]}
+            onPress={recording ? stopRecording : startRecording}
+            disabled={loading || transcribing}
+          >
+            <Text style={styles.micText}>{recording ? '⏹' : '🎤'}</Text>
+          </TouchableOpacity>
           <TextInput
             style={styles.input}
             value={input}
             onChangeText={setInput}
             placeholder="Write here..."
-            onSubmitEditing={send}
+            onSubmitEditing={() => send()}
           />
-          <TouchableOpacity style={styles.sendBtn} onPress={send}>
+          <TouchableOpacity style={styles.sendBtn} onPress={() => send()}>
             <Text style={styles.sendText}>Send</Text>
           </TouchableOpacity>
         </View>
@@ -109,6 +263,10 @@ export default function ChatScreen() {
     </SafeAreaView>
   );
 }
+
+const markdownStyles = StyleSheet.create({
+  body: { color: '#111827', fontSize: 16 },
+});
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#fff', padding: 12 },
@@ -118,19 +276,31 @@ const styles = StyleSheet.create({
   langBtnActive: { backgroundColor: '#2563eb' },
   langText: { color: '#2563eb', fontWeight: '600' },
   langTextActive: { color: '#fff' },
+  banner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#fef3c7',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 6,
+    gap: 8,
+  },
+  bannerText: { flex: 1, color: '#92400e', fontWeight: '600' },
+  bannerEnd: { color: '#b91c1c', fontWeight: '700' },
   list: { flex: 1 },
   hint: { color: '#6b7280', textAlign: 'center', marginTop: 40, paddingHorizontal: 20 },
   bubble: { padding: 10, borderRadius: 14, marginVertical: 4, maxWidth: '85%' },
   userBubble: { backgroundColor: '#2563eb', alignSelf: 'flex-end' },
   botBubble: { backgroundColor: '#f1f5f9', alignSelf: 'flex-start' },
   userText: { color: '#fff', fontSize: 16 },
-  botText: { color: '#111827', fontSize: 16 },
+  status: { textAlign: 'center', color: '#6b7280', marginVertical: 4 },
+  replay: { color: '#2563eb', fontWeight: '600', marginTop: 6 },
   inputRow: { flexDirection: 'row', gap: 8, paddingTop: 8 },
+  micBtn: { backgroundColor: '#dbeafe', borderRadius: 20, width: 44, alignItems: 'center', justifyContent: 'center' },
+  micBtnActive: { backgroundColor: '#fecaca' },
+  micText: { fontSize: 20 },
   input: { flex: 1, borderWidth: 1, borderColor: '#d1d5db', borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8, fontSize: 16 },
   sendBtn: { backgroundColor: '#2563eb', borderRadius: 20, paddingHorizontal: 18, justifyContent: 'center' },
   sendText: { color: '#fff', fontWeight: '700' },
-});
-
-const markdownStyles = StyleSheet.create({
-  body: { color: '#111827', fontSize: 16 },
 });

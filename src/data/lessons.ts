@@ -179,3 +179,11 @@ export const housekeepingPack: Pack = {
     },
   ],
 };
+
+
+// The whole pack as plain text, sent to the AI so it uses your verified vocabulary.
+export function glossaryText(pack: Pack = housekeepingPack): string {
+  return pack.sections
+    .flatMap((s) => s.phrases.map((p) => `${p.fr} = ${p.en} | ${p.tl}`))
+    .join('\n');
+}
