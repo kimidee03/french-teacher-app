@@ -17,9 +17,8 @@ import Markdown from 'react-native-markdown-display';
 import * as Speech from 'expo-speech';
 import { File } from 'expo-file-system';
 
-import { glossaryText } from '../data/lessons';
-
-const API_URL = 'http://192.168.1.105:8000'; // <-- your PC's IPv4 address (check with ipconfig)
+import { API_URL } from '../config';
+import { glossaryText } from '../data/packs';
 
 type Msg = { role: 'user' | 'assistant'; content: string; error?: boolean; voice?: boolean };
 type Lang = 'en' | 'tl';
