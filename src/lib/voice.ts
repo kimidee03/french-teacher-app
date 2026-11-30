@@ -5,11 +5,18 @@ import { File } from 'expo-file-system';
 import * as Speech from 'expo-speech';
 
 import { API_URL } from '../config';
+import type { HeardWord } from './compare';
+
+export type Transcript = {
+  text: string;
+  words: HeardWord[]; // each heard word with its confidence
+  frenchProb: number; // how likely the speech was French (0 to 1)
+};
 
 // Records the microphone and returns what the learner said, as text.
 //   const voice = useVoiceRecorder();
 //   await voice.start();
-//   const text = await voice.stop('fr');   // 'fr' = expect French, null = detect the language
+//   const result = await voice.stop('fr');  // 'fr' = expect French, null = detect the language
 export function useVoiceRecorder() {
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [recording, setRecording] = useState(false);
@@ -34,7 +41,7 @@ export function useVoiceRecorder() {
     }
   };
 
-  const stop = async (language: string | null): Promise<string | null> => {
+  const stop = async (language: string | null): Promise<Transcript | null> => {
     setRecording(false);
     try {
       await recorder.stop();
@@ -60,7 +67,11 @@ export function useVoiceRecorder() {
         Alert.alert('Nothing heard', 'I could not hear anything. Try again, a bit closer to the microphone.');
         return null;
       }
-      return text;
+      return {
+        text,
+        words: Array.isArray(data.words) ? data.words : [],
+        frenchProb: typeof data.lang_probs?.fr === 'number' ? data.lang_probs.fr : 1,
+      };
     } catch (e) {
       Alert.alert('Voice problem', String(e));
       return null;

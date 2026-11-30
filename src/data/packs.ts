@@ -9,7 +9,7 @@ export const allPacks: Pack[] = [housekeepingPack, babysitterPack];
 export function glossaryText(packs: Pack[] = allPacks): string {
   return packs
     .flatMap((pack) =>
-      pack.sections.flatMap((s) => s.phrases.map((p) => `${p.fr} = ${p.en} | ${p.tl}`)),
+      pack.sections.flatMap((s) => s.phrases.map((p) => `${p.fr} = ${p.en} | ${p.tl} | say: ${p.say}`)),
     )
     .join('\n');
 }

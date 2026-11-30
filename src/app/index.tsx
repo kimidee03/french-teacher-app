@@ -19,6 +19,7 @@ import { File } from 'expo-file-system';
 
 import { API_URL } from '../config';
 import { glossaryText } from '../data/packs';
+import { loadLang, saveLang } from '../lib/progress';
 
 type Msg = { role: 'user' | 'assistant'; content: string; error?: boolean; voice?: boolean };
 type Lang = 'en' | 'tl';
@@ -46,7 +47,15 @@ export default function ChatScreen() {
   }>();
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
 
-  const [lang, setLang] = useState<Lang>('en');
+  const [lang, setLangState] = useState<Lang>('en');
+  // The chosen explanation language is remembered and shared with the other screens.
+  const setLang = (l: Lang) => {
+    setLangState(l);
+    saveLang(l);
+  };
+  useEffect(() => {
+    loadLang().then(setLangState);
+  }, []);
   const [mode, setMode] = useState<Mode>('chat');
   const [focus, setFocus] = useState<Focus | null>(null);
   const [messages, setMessages] = useState<Msg[]>([]);
