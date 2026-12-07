@@ -14,12 +14,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams } from 'expo-router';
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
 import Markdown from 'react-native-markdown-display';
-import * as Speech from 'expo-speech';
 import { File } from 'expo-file-system';
 
-import { API_URL } from '../config';
-import { glossaryText } from '../data/packs';
-import { loadLang, saveLang } from '../lib/progress';
+import { API_URL, API_HEADERS } from '../config';
+import { allPacks, glossaryText } from '../data/packs';
+import { buildLearnerSummary, loadWeakWords } from '../lib/learner';
+import { loadLang, loadProgress, saveLang } from '../lib/progress';
+import { speakFrench, stopSpeaking, useSpeaking } from '../lib/speak';
+import TeacherAvatar, { type AvatarState } from '../components/teacher-avatar';
 
 type Msg = { role: 'user' | 'assistant'; content: string; error?: boolean; voice?: boolean };
 type Lang = 'en' | 'tl';
@@ -30,11 +32,6 @@ type Focus = { fr: string; en: string; tl: string };
 function employerLine(text: string): string | null {
   const m = text.match(/\*\*([\s\S]+?)\*\*/);
   return m ? m[1].trim() : null;
-}
-
-function speakFrench(text: string) {
-  Speech.stop();
-  Speech.speak(text, { language: 'fr-FR', rate: 0.85 });
 }
 
 export default function ChatScreen() {
@@ -63,6 +60,27 @@ export default function ChatScreen() {
   const [loading, setLoading] = useState(false);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const speaking = useSpeaking();
+
+  const avatarState: AvatarState = recording
+    ? 'listening'
+    : transcribing || loading
+      ? 'thinking'
+      : speaking
+        ? 'speaking'
+        : 'idle';
+
+  // Tapping the teacher repeats the last French line (or says hello).
+  const tapTeacher = () => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'assistant' && !messages[i].error) {
+        const line = employerLine(messages[i].content);
+        if (line) return speakFrench(line);
+        break;
+      }
+    }
+    speakFrench('Bonjour ! Je suis votre professeur de français.');
+  };
 
   // Ask the backend for the teacher's next message.
   const callTeacher = async (
@@ -71,9 +89,11 @@ export default function ChatScreen() {
   ) => {
     setLoading(true);
     try {
+      // What the app knows about the learner, so the teacher adapts to them.
+      const learner = buildLearnerSummary(await loadProgress(), allPacks, await loadWeakWords());
       const res = await fetch(`${API_URL}/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...API_HEADERS },
         body: JSON.stringify({
           messages: history
             .filter((m) => !m.error)
@@ -83,6 +103,7 @@ export default function ChatScreen() {
           focus: ctx.focus,
           glossary: glossaryText(),
           from_voice: !!ctx.fromVoice,
+          learner,
         }),
       });
       if (!res.ok) throw new Error(String(res.status));
@@ -132,7 +153,7 @@ export default function ChatScreen() {
   };
 
   const startRecording = async () => {
-    Speech.stop(); // stop the teacher's voice before recording
+    stopSpeaking(); // stop the teacher's voice before recording
     try {
       const perm = await AudioModule.requestRecordingPermissionsAsync();
       if (!perm.granted) {
@@ -160,7 +181,7 @@ export default function ChatScreen() {
       const audioBase64 = await new File(uri).base64();
       const res = await fetch(`${API_URL}/transcribe-base64`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...API_HEADERS },
         body: JSON.stringify({
           audio_base64: audioBase64,
           language: mode === 'roleplay' ? 'fr' : null, // French practice: expect French
@@ -184,7 +205,7 @@ export default function ChatScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <Text style={styles.title}>Prof de Français 🇫🇷</Text>
+      <TeacherAvatar state={avatarState} size={120} onPress={tapTeacher} />
 
       <View style={styles.langRow}>
         <TouchableOpacity
@@ -218,8 +239,8 @@ export default function ChatScreen() {
         keyExtractor={(_, i) => String(i)}
         ListEmptyComponent={
           <Text style={styles.hint}>
-            Ask anything, in English or Tagalog. Or open the Lessons tab and tap "Practice with the teacher".
-            Tap the 🎤 to speak.
+            Bonjour ! Ask me anything, in English or Tagalog. Or open the Lessons tab and tap "Practice with the
+            teacher". Tap the 🎤 to speak, or tap me to hear French.
           </Text>
         }
         renderItem={({ item }) => (
@@ -278,7 +299,6 @@ const markdownStyles = StyleSheet.create({
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#fff', padding: 12 },
-  title: { fontSize: 22, fontWeight: '700', textAlign: 'center', marginBottom: 8 },
   langRow: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginBottom: 8 },
   langBtn: { paddingVertical: 6, paddingHorizontal: 16, borderRadius: 20, borderWidth: 1, borderColor: '#2563eb' },
   langBtnActive: { backgroundColor: '#2563eb' },
@@ -297,7 +317,7 @@ const styles = StyleSheet.create({
   bannerText: { flex: 1, color: '#92400e', fontWeight: '600' },
   bannerEnd: { color: '#b91c1c', fontWeight: '700' },
   list: { flex: 1 },
-  hint: { color: '#6b7280', textAlign: 'center', marginTop: 40, paddingHorizontal: 20 },
+  hint: { color: '#6b7280', textAlign: 'center', marginTop: 16, paddingHorizontal: 20 },
   bubble: { padding: 10, borderRadius: 14, marginVertical: 4, maxWidth: '85%' },
   userBubble: { backgroundColor: '#2563eb', alignSelf: 'flex-end' },
   botBubble: { backgroundColor: '#f1f5f9', alignSelf: 'flex-start' },

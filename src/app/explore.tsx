@@ -19,6 +19,7 @@ import {
   type Progress,
 } from '../lib/progress';
 import { useVoiceRecorder } from '../lib/voice';
+import { recordWordResults } from '../lib/learner';
 import PronunciationResult from '../components/pronunciation-result';
 
 function speak(text: string, slow = false) {
@@ -74,7 +75,10 @@ export default function LessonsScreen() {
           frenchProb: heard.frenchProb,
         });
         setResults((prev) => ({ ...prev, [item.fr]: result }));
-        if (!result.notFrench) setProgress(await recordResult(item.fr, result.score));
+        if (!result.notFrench) {
+          setProgress(await recordResult(item.fr, result.score));
+          recordWordResults(result.words);
+        }
       }
       return;
     }

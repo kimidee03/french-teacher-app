@@ -4,7 +4,7 @@ import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } fr
 import { File } from 'expo-file-system';
 import * as Speech from 'expo-speech';
 
-import { API_URL } from '../config';
+import { API_URL, API_HEADERS } from '../config';
 import type { HeardWord } from './compare';
 
 export type Transcript = {
@@ -53,7 +53,7 @@ export function useVoiceRecorder() {
       const audioBase64 = await new File(uri).base64();
       const res = await fetch(`${API_URL}/transcribe-base64`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...API_HEADERS },
         body: JSON.stringify({
           audio_base64: audioBase64,
           language,
