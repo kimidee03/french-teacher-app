@@ -22,6 +22,7 @@ import { buildLearnerSummary, loadWeakWords } from '../lib/learner';
 import { loadLang, loadProgress, saveLang } from '../lib/progress';
 import { speakFrench, stopSpeaking, useSpeaking } from '../lib/speak';
 import TeacherAvatar, { type AvatarState } from '../components/teacher-avatar';
+import { ConsentGate, PrivacyButton } from '../components/privacy-notice';
 
 type Msg = { role: 'user' | 'assistant'; content: string; error?: boolean; voice?: boolean };
 type Lang = 'en' | 'tl';
@@ -222,6 +223,8 @@ export default function ChatScreen() {
         </TouchableOpacity>
       </View>
 
+      <PrivacyButton />
+
       {mode === 'roleplay' && focus && (
         <View style={styles.banner}>
           <Text style={styles.bannerText} numberOfLines={2}>
@@ -289,6 +292,7 @@ export default function ChatScreen() {
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
+      <ConsentGate />
     </SafeAreaView>
   );
 }
